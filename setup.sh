@@ -1,22 +1,24 @@
 #!/bin/bash
-# Odroid M1 dash (wireless Android Auto head unit) setup on Ubuntu 20.04.
+# Odroid M1 dash (wireless Android Auto head unit) setup on Ubuntu 26.04.
 #
 #   cp setup.conf.example setup.conf && nano setup.conf     # Wi-Fi password etc.
-#   sudo ./setup.sh system     # packages, kernel, overlay, regulatory.db, services   -> reboot
-#   ./setup.sh dash            # as the dash user: dash/openauto/PulseAudio 17 build, GStreamer, audio, hotspot  -> reboot
-#   sudo ./setup.sh hotspot    # only the Wi-Fi hotspot (also part of dash; needs the 5.10 kernel running)
+#   sudo ./setup.sh system     # packages, vendor kernel 6.1, overlay, regulatory.db, services   -> reboot
+#   ./setup.sh dash            # as the dash user: dash/openauto build, audio, hotspot  -> reboot
+#   sudo ./setup.sh hotspot    # only the Wi-Fi hotspot (also part of dash; needs the vendor kernel running)
 #   ./setup.sh check           # read-only: compares the system with what dash needs
 #
 # Every step skips work that is already done, so a stage can be re-run after an error.
-# Background: ~/audio-setup.md and ~/autoresume.md on the first system.
+# Background: ~/audio-setup.md and ~/autoresume.md on the first system, ubuntu26.04.md in this repo.
 
 set -uo pipefail
 
 REPO=$(dirname "$(realpath "$0")")
-KVER=5.10.198-odroid-arm64
+# Hardkernel's vendor kernel (MPP, Mali kbase, rockchip_canfd). The 26.04 image boots a mainline
+# kernel instead (no MPP, no on-board CAN), so the vendor one is installed and selected here.
+KPKG=linux-image-odroidm1
+KVER=$(apt-cache show "$KPKG" 2>/dev/null | sed -n 's/^Depends:.*linux-image-\([^ ,]*\).*/\1/p' | head -1)
+KVER=${KVER:-6.1.0-rockchip-odroid-arm64}
 OVL_DIR=/boot/dtbs/$KVER/rockchip/overlays/odroidm1
-GST_DEB=$REPO/debs/gstreamer-kms-custom_1.22.12.1-1_arm64.deb
-GST_ROCKCHIP_DEB=$(ls "$REPO"/debs/gstreamer1.0-rockchip1_*_arm64.deb 2>/dev/null | head -1)
 
 c_ok=$'\e[32m'; c_warn=$'\e[33m'; c_err=$'\e[31m'; c_off=$'\e[0m'
 step() { echo; echo "==> $*"; }
@@ -68,8 +70,8 @@ need_psk() {
 
 # Hotspot for wireless Android Auto (autoresume.md 4.3). No MAC binding, so any dongle works.
 # PMF stays at the default (off): this is what the resume timings were measured with.
-# Needs kernel $KVER running: the Wi-Fi dongle's driver (mt76x2u) only works there,
-# so the hotspot is created in the dash stage, after the reboot into that kernel.
+# Needs kernel $KVER running: its mac80211 adds a p2p0 interface that blocks wlan0 until the
+# udev rule from rootfs/ removes it, so the hotspot is created in the dash stage, after the reboot.
 setup_hotspot() {
     local nm=(nmcli); [ "$(id -u)" -eq 0 ] || nm=(sudo nmcli)
     if [ "$(uname -r)" != "$KVER" ]; then
@@ -95,24 +97,41 @@ setup_hotspot() {
 stage_system() {
     [ "$(id -u)" -eq 0 ] || die "run as root: sudo $0 system"
 
+    step "Automatic updates off"
+    # On a fresh image unattended-upgrades holds the dpkg lock for 30+ minutes (~180 packages, in
+    # batches), and later runs would compete with dash for CPU and SD card. Updates: by hand.
+    systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1
+    systemctl stop apt-daily-upgrade.service apt-daily.service >/dev/null 2>&1   # finishes the current package, then exits
+    local i=0
+    while pgrep -f /usr/bin/unattended-upgrade >/dev/null; do
+        [ $i -eq 0 ] && info "waiting for unattended-upgrade to finish its current batch..."
+        i=$((i + 1)); [ $i -gt 360 ] && die "unattended-upgrade still running after 30 min"
+        sleep 5
+    done
+    dpkg --configure -a || die "dpkg --configure -a failed"
+
     step "Packages"
     apt-get update
-    apt-get install -y git nano linux-firmware network-manager libdrm-dev iw can-utils \
+    # Upgrade before selecting the kernel: upgrades that rebuild the initramfs re-run flash-kernel.
+    apt-get upgrade -y || die "apt-get upgrade failed"
+    apt-get install -y git nano network-manager wireless-regdb libdrm-dev libdrm-tests iw can-utils \
         xserver-xorg xinit x11-xserver-utils x11-xkb-utils \
-        device-tree-compiler gpiod ofono pulseaudio-utils dbus util-linux python3-pip systemd-coredump \
+        device-tree-compiler gpiod ofono pulseaudio-utils dbus util-linux python3-venv systemd-coredump \
+        librockchip-mpp1 librga2 gstreamer1.0-rockchip1 ${MALI_PKG:-} \
         || die "apt-get install failed"
 
-    step "Kernel $KVER"
-    if [ "$(dpkg-query -W -f='${Status}' "linux-image-$KVER" 2>/dev/null)" = "install ok installed" ]; then
+    step "Kernel $KVER ($KPKG)"
+    if [ "$(dpkg-query -W -f='${Status}' "$KPKG" 2>/dev/null)" = "install ok installed" ]; then
         info "already installed"
     else
-        dpkg -i "$REPO/debs/linux-image-${KVER}_5.10.198.deb" "$REPO/debs/linux-headers-$KVER.deb" || die "kernel install failed"
+        apt-get install -y "$KPKG" || die "kernel install failed"
     fi
-    # flash-kernel writes the default kernel version into boot.scr
+    # flash-kernel always selects the highest installed version, i.e. the image's mainline kernel,
+    # so the vendor kernel is forced. The mainline one is removed in the dash stage, once $KVER runs.
     if ! grep -aq "fk_kvers \"$KVER\"" /boot/boot.scr; then
-        info "boot.scr does not boot $KVER yet, running flash-kernel"
-        flash-kernel "$KVER" || warn "flash-kernel failed"
-        grep -aq "fk_kvers \"$KVER\"" /boot/boot.scr || warn "boot.scr still does not select $KVER"
+        info "boot.scr does not boot $KVER yet, running flash-kernel --force"
+        flash-kernel --force "$KVER" || warn "flash-kernel failed"
+        grep -aq "fk_kvers \"$KVER\"" /boot/boot.scr || die "boot.scr still does not select $KVER"
     fi
 
     step "Device tree overlay alive24 (PIN 24 held high) and /boot/config.ini"
@@ -164,14 +183,18 @@ stage_system() {
             *)  render "$REPO/rootfs/$f" "/$f" ;;
         esac
     done
+    # polkitd 127 ignores .pkla files: replaced by rootfs/etc/polkit-1/rules.d/50-dash-networkmanager.rules
+    rm -f /etc/polkit-1/localauthority/50-local.d/dash-networkmanager.pkla
     systemctl daemon-reload
     systemctl enable dash.service can-setup.service
+    # eth0 stays on systemd-networkd (netplan); waiting for it only delays the boot (~6.5 s)
+    systemctl disable systemd-networkd-wait-online.service >/dev/null 2>&1
     udevadm control --reload-rules
 
     # The hotspot is created in the dash stage: the Wi-Fi dongle needs the new kernel running.
 
     echo
-    echo "${c_ok}System stage done.${c_off} Reboot now (new kernel, overlay, regulatory.db, hostname):"
+    echo "${c_ok}System stage done.${c_off} Reboot now (vendor kernel $KVER, overlay, regulatory.db, hostname):"
     echo "    sudo reboot"
     echo "Then, logged in as $USER_NAME: $REPO/setup.sh dash"
 }
@@ -179,8 +202,22 @@ stage_system() {
 # ================================================================ stage: dash (user)
 stage_dash() {
     [ "$(id -un)" = "$USER_NAME" ] || die "run as $USER_NAME (not root): $0 dash"
-    [ "$(uname -r)" = "$KVER" ] || warn "running kernel $(uname -r), expected $KVER: reboot after 'sudo $0 system'?"
+    [ "$(uname -r)" = "$KVER" ] || die "running kernel $(uname -r), expected $KVER: reboot after 'sudo $0 system'"
     sudo -v || die "sudo needed"
+
+    step "Remove the image's mainline kernel"
+    # While it is installed, every initramfs rebuild lets flash-kernel switch boot.scr back to it.
+    local old
+    old=$(dpkg-query -W -f='${Status} ${Package}\n' 'linux-image-*' 2>/dev/null \
+          | awk '$3=="installed" && $4 ~ /^linux-image-[0-9]/ {print $4}' | grep -vx "linux-image-$KVER")
+    if [ -n "$old" ]; then
+        # shellcheck disable=SC2086
+        sudo apt-get purge -y $old || die "removing $old failed"
+        grep -aq "fk_kvers \"$KVER\"" /boot/boot.scr || sudo flash-kernel --force "$KVER"
+    else
+        info "only $KVER installed"
+    fi
+    grep -aq "fk_kvers \"$KVER\"" /boot/boot.scr || die "boot.scr does not select $KVER"
 
     step "dash sources ($DASH_BRANCH)"
     if [ -d "$DASH_DIR/.git" ]; then
@@ -189,29 +226,33 @@ stage_dash() {
         git clone -b "$DASH_BRANCH" "$DASH_REPO" "$DASH_DIR" || die "clone failed"
     fi
 
+    step "Qt5 SerialBus (not packaged on 26.04)"
+    # dash needs Qt5 SerialBus; Ubuntu 26.04 only packages the Qt6 one. The debs in debs/ are
+    # Debian's qtserialbus-opensource-src rebuilt against 26.04's Qt 5.15 (ubuntu26.04.md).
+    # Installed before --deps, so install.sh's apt-get finds libqt5serialbus5-dev already there.
+    if dpkg-query -W -f='${Status}' libqt5serialbus5-dev 2>/dev/null | grep -q 'install ok installed'; then
+        info "already installed"
+    else
+        local sb=("$REPO"/debs/libqt5serialbus5*_arm64.deb)
+        [ -e "${sb[0]}" ] || die "no debs/libqt5serialbus5*_arm64.deb: build them first (ubuntu26.04.md, 'Qt5 SerialBus')"
+        sudo apt-get install -y "${sb[@]}" || die "Qt5 SerialBus debs failed to install"
+    fi
+
     step "dash dependencies (install.sh --deps)"
     # --deps on its own: older install.sh versions skip the option after --deps.
     (cd "$DASH_DIR" && ./install.sh --deps) || die "install.sh --deps failed"
 
-    step "GStreamer 1.22 with kmssink + Rockchip MPP plugin"
-    # After --deps: the custom package overwrites files of the distro GStreamer 1.16 packages it
-    # replaces. Those packages are held so apt upgrades can't restore the old files.
-    # (appsrc/capssetter still come from the held 1.16 plugin packages, as on the first system.)
-    local want; want=$(dpkg-deb -f "$GST_DEB" Version)
-    if [ "$(dpkg-query -W -f='${Version}' gstreamer-kms-custom 2>/dev/null)" = "$want" ]; then
-        info "gstreamer-kms-custom $want already installed"
-    else
-        sudo apt-get install -y "$GST_ROCKCHIP_DEB" "$GST_DEB" || die "GStreamer debs failed to install"
+    # kmssink comes with the distro gstreamer1.0-plugins-bad (1.28), mppvideodec with
+    # gstreamer1.0-rockchip1 (system stage). A system upgraded from the 20.04 setup still has
+    # the old GStreamer packages on hold.
+    if apt-mark showhold | grep -q '^libgstreamer'; then
+        sudo apt-mark unhold $(apt-mark showhold | grep -E '^(lib)?gstreamer') >/dev/null && info "GStreamer packages unheld"
     fi
-    local held=() p
-    for p in $(dpkg-deb -f "$GST_DEB" Replaces | tr ',' ' '); do
-        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' && held+=("$p")
-    done
-    if [ ${#held[@]} -gt 0 ]; then sudo apt-mark hold "${held[@]}" >/dev/null && info "held: ${held[*]}"; fi
 
-    step "PulseAudio 17, oFono, aasdk, openauto, dash (install.sh)"
+    step "oFono, aasdk, openauto, dash (install.sh)"
+    # Distro PulseAudio 17 has the oFono headset backend, so no --pulseaudio source build.
     # Answer the questions at the end with "no": autostart.sh would write a different dash.service.
-    (cd "$DASH_DIR" && yes n | ./install.sh --pulseaudio --ofono --aasdk --openauto --dash)
+    (cd "$DASH_DIR" && yes n | ./install.sh --ofono --aasdk --openauto --dash)
     [ -x "$DASH_DIR/bin/dash" ] || die "dash was not built ($DASH_DIR/bin/dash missing)"
 
     step "Home files (X start, audio keeper, dash settings)"
@@ -220,6 +261,7 @@ stage_dash() {
     render "$REPO/home/.config/pulse/default.pa" "$USER_HOME/.config/pulse/default.pa"
     render "$REPO/home/.config/pulse/dash-audio.sh" "$USER_HOME/.config/pulse/dash-audio.sh" 755
     render "$REPO/home/.config/systemd/user/dash-audio.service" "$USER_HOME/.config/systemd/user/dash-audio.service"
+    render "$REPO/home/.config/systemd/user/pulseaudio.service.d/dash.conf" "$USER_HOME/.config/systemd/user/pulseaudio.service.d/dash.conf"
     mkdir -p "$USER_HOME/.config/systemd/user/default.target.wants"
     ln -sf "$USER_HOME/.config/systemd/user/dash-audio.service" "$USER_HOME/.config/systemd/user/default.target.wants/dash-audio.service"
     systemctl --user daemon-reload 2>/dev/null || true
@@ -244,14 +286,16 @@ stage_dash() {
         mkdir -p "$USER_HOME/xvf3800"
         [ -d "$USER_HOME/xvf3800/repo" ] || git clone --depth 1 https://github.com/respeaker/reSpeaker_XVF3800_USB_4MIC_ARRAY.git "$USER_HOME/xvf3800/repo"
         cp "$USER_HOME/xvf3800/repo/python_control/xvf_host.py" "$USER_HOME/xvf3800/xvf_host.py"
-        python3 -m pip install --target "$USER_HOME/xvf3800/pylib" pyusb libusb-package
+        # PEP 668: no pip into the system Python on 26.04, so a private venv.
+        python3 -m venv "$USER_HOME/xvf3800/venv" || die "python3 -m venv failed (python3-venv installed?)"
+        "$USER_HOME/xvf3800/venv/bin/pip" install -q pyusb libusb-package || die "pip install in the XVF3800 venv failed"
         cat > "$USER_HOME/xvf3800/xvf" <<EOF
 #!/bin/bash
-# Run Seeed's XVF3800 control script (copied from the official repo) with its private libs.
+# Run Seeed's XVF3800 control script (copied from the official repo) in its private venv.
 # Usage: ~/xvf3800/xvf PARAM            (read)
 #        ~/xvf3800/xvf PARAM --values … (write; not persistent until SAVE_CONFIGURATION)
 #        ~/xvf3800/xvf -l               (list all parameters)
-cd / && exec python3 -I -c 'import sys,runpy; sys.path.insert(0,"$USER_HOME/xvf3800/pylib"); sys.argv=["xvf_host.py"]+sys.argv[1:]; runpy.run_path("$USER_HOME/xvf3800/xvf_host.py", run_name="__main__")' "\$@"
+cd / && exec "$USER_HOME/xvf3800/venv/bin/python3" -I -c 'import sys,runpy; sys.argv=["xvf_host.py"]+sys.argv[1:]; runpy.run_path("$USER_HOME/xvf3800/xvf_host.py", run_name="__main__")' "\$@"
 EOF
         chmod +x "$USER_HOME/xvf3800/xvf"
     fi
@@ -279,6 +323,9 @@ stage_check() {
 
     echo "System"
     chk "kernel $KVER running"                    test "$(uname -r)" = "$KVER"
+    chk "boot.scr selects $KVER"                   grep -aq "fk_kvers \"$KVER\"" /boot/boot.scr
+    chk "no mainline kernel installed"             bash -c "! dpkg-query -W -f='\${Status} \${Package}\n' 'linux-image-*' 2>/dev/null | awk '\$3==\"installed\" && \$4 ~ /^linux-image-[0-9]/ {print \$4}' | grep -vqx 'linux-image-$KVER'"
+    chk "automatic apt updates off"                bash -c "! systemctl is-enabled -q apt-daily-upgrade.timer"
     chk "hostname $HOSTNAME"                      test "$(hostname)" = "$HOSTNAME"
     chk "user in dialout audio video plugdev systemd-journal" bash -c "for g in dialout audio video plugdev systemd-journal; do id -nG $USER_NAME | tr ' ' '\n' | grep -qx \$g || exit 1; done"
     chk "power key suspends"                       bash -c "systemd-analyze cat-config systemd/logind.conf | grep -q '^HandlePowerKey=suspend'"
@@ -299,19 +346,22 @@ stage_check() {
     chk "polkit: dash may start the hotspot"       bash -c "test \$(nmcli general permissions | awk '/network-control|wifi.share.(protected|open)/ && \$2==\"yes\"' | wc -l) -eq 3"
     chk "sudoers: Wi-Fi scan abort without password" bash -c "! sudo -n /usr/sbin/iw dev wlan0 scan abort 2>&1 | grep -qi password"
     chk "iw installed"                             test -x /usr/sbin/iw
+    chk "no p2p0 interface (blocks wlan0)"         test ! -e /sys/class/net/p2p0
+    chk "wlan0 usable by NetworkManager"           bash -c "nmcli -t -f DEVICE,STATE device | grep -q '^wlan0:\\(disconnected\\|connected\\)'"
 
     echo "Video"
-    chk "GStreamer kmssink 1.22.12.1"              bash -c "gst-inspect-1.0 kmssink | grep -q '1.22.12.1'"
+    chk "GStreamer kmssink"                        gst-inspect-1.0 kmssink
     chk "Rockchip MPP decoder"                     gst-inspect-1.0 mppvideodec
+    chk "librockchip-mpp1 installed"               bash -c "dpkg-query -W -f='\${Status}' librockchip-mpp1 | grep -q 'install ok installed'"
     chk "/dev/mpp_service accessible to $USER_NAME" bash -c "ls -l /dev/mpp_service | grep -q ' video ' && id -nG $USER_NAME | tr ' ' '\\n' | grep -qx video && stat -c %a /dev/mpp_service | grep -q '^66'"
-    chk "distro GStreamer packages held"           bash -c "apt-mark showhold | grep -qx libgstreamer1.0-0"
+    chk "hantro_vpu not loaded (IRQ clash with MPP)" bash -c "! lsmod | grep -q '^hantro_vpu'"
     chk "libopenauto in /usr/local/lib"            test -e /usr/local/lib/libopenauto.so.2
     chk "dash built"                               test -x "$DASH_DIR/bin/dash"
     chk "openauto.ini AdapterMAC empty or this dongle" bash -c "m=\$(sed -n 's/^AdapterMAC=//p' '$DASH_DIR/openauto.ini'); test -z \"\$m\" || test \"\${m,,}\" = \"\$(cat /sys/class/net/wlan0/address)\""
 
     echo "Audio (audio-setup.md)"
-    chk "PulseAudio 17 installed"                  test -x /opt/pulseaudio-17/bin/pulseaudio
-    chk "pulseaudio.service uses 17.0"             grep -q /opt/pulseaudio-17 "$USER_HOME/.config/systemd/user/pulseaudio.service.d/pa17.conf"
+    chk "PulseAudio 17 installed"                  bash -c "pulseaudio --version | grep -q '^pulseaudio 17\\.'"
+    chk "pulseaudio.service drop-in (stop timeout)" test -f "$USER_HOME/.config/systemd/user/pulseaudio.service.d/dash.conf"
     chk "dash-audio.service enabled"               test -L "$USER_HOME/.config/systemd/user/default.target.wants/dash-audio.service"
     if [ "$(id -un)" = "$USER_NAME" ]; then
         chk "default sink dash_out"                bash -c "pactl info | grep -q 'Default Sink: dash_out'"

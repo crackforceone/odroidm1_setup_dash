@@ -1,0 +1,3 @@
+# The vendor 6.1 kernel's mac80211 adds a p2p0 interface (same MAC) next to every Wi-Fi interface.
+# wpa_supplicant then grabs p2p0 and refuses wlan0 ("couldn't grab this interface"): no hotspot.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="p2p0", RUN+="/usr/sbin/iw dev p2p0 del"

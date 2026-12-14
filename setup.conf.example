@@ -16,3 +16,8 @@ WIFI_CHANNEL=36
 # dash sources (install.sh clones openauto/aasdk itself)
 DASH_REPO=https://github.com/crackforceone/dash
 DASH_BRANCH=kmssink
+
+# Optional: Mali GPU userspace for Qt/X (the vendor kernel's driver is DDK g25p0). Empty = Mesa,
+# software rendering. Untested on 26.04, see ubuntu26.04.md:
+#MALI_PKG=libmali-bifrost-g52-g24p0-x11-gbm
+MALI_PKG=

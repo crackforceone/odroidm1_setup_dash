@@ -1,0 +1,10 @@
+// Allow dash (user @USER@) to start its Wi-Fi hotspot via NetworkManager.
+// polkitd 127 (Ubuntu 26.04) ignores the old .pkla files.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "@USER@" &&
+        (action.id == "org.freedesktop.NetworkManager.network-control" ||
+         action.id == "org.freedesktop.NetworkManager.wifi.share.protected" ||
+         action.id == "org.freedesktop.NetworkManager.wifi.share.open")) {
+        return polkit.Result.YES;
+    }
+});
