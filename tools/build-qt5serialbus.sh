@@ -49,6 +49,9 @@ mkdir -p "$WORK/build"
 STAGE=$WORK/stage
 (cd "$WORK/build" && make install INSTALL_ROOT="$STAGE") || die "make install failed"
 rm -rf "$STAGE"/usr/lib/"$TRIPLET"/qt5/examples "$STAGE"/usr/share/qt5/examples
+# Like Debian's packages: no libtool archive, no debug info (the library is 8 MB with it, ~0.6 MB without).
+find "$STAGE" -name '*.la' -delete
+find "$STAGE" -type f \( -name '*.so*' -o -path '*/qt5/bin/*' \) -exec strip --strip-unneeded {} +
 
 step "Packages"
 # Split the installed tree: runtime library, CAN bus plugins (socketcan etc.), everything else -> -dev
