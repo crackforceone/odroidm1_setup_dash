@@ -228,13 +228,13 @@ stage_dash() {
 
     step "Qt5 SerialBus (not packaged on 26.04)"
     # dash needs Qt5 SerialBus; Ubuntu 26.04 only packages the Qt6 one. The debs in debs/ are
-    # Debian's qtserialbus-opensource-src rebuilt against 26.04's Qt 5.15 (ubuntu26.04.md).
+    # the upstream Qt module built against 26.04's Qt 5.15 by tools/build-qt5serialbus.sh.
     # Installed before --deps, so install.sh's apt-get finds libqt5serialbus5-dev already there.
     if dpkg-query -W -f='${Status}' libqt5serialbus5-dev 2>/dev/null | grep -q 'install ok installed'; then
         info "already installed"
     else
         local sb=("$REPO"/debs/libqt5serialbus5*_arm64.deb)
-        [ -e "${sb[0]}" ] || die "no debs/libqt5serialbus5*_arm64.deb: build them first (ubuntu26.04.md, 'Qt5 SerialBus')"
+        [ -e "${sb[0]}" ] || die "no debs/libqt5serialbus5*_arm64.deb: build them first with $REPO/tools/build-qt5serialbus.sh"
         sudo apt-get install -y "${sb[@]}" || die "Qt5 SerialBus debs failed to install"
     fi
 
