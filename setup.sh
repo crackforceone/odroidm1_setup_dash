@@ -263,6 +263,9 @@ stage_dash() {
     fi
 
     step "oFono, aasdk, openauto, dash (install.sh)"
+    # CMake 4 (26.04) refuses cmake_minimum_required() below 3.5, which aasdk (upstream OpenDsh)
+    # still has in cmake_modules/gitversion.cmake. Older CMake ignores this variable.
+    export CMAKE_POLICY_VERSION_MINIMUM=3.5
     # Distro PulseAudio 17 has the oFono headset backend, so no --pulseaudio source build.
     # Answer the questions at the end with "no": autostart.sh would write a different dash.service.
     (cd "$DASH_DIR" && yes n | ./install.sh --ofono --aasdk --openauto --dash)
