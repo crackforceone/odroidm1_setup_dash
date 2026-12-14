@@ -1,0 +1,11 @@
+[Unit]
+Description=Setup internal CAN0 interface
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c "ip link set can0 type can bitrate 100000 dbitrate 500000 fd on && ifconfig can0 up"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target sleep.target suspend.target hibernate.target hybrid-sleep.target

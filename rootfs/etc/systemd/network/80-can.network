@@ -1,0 +1,7 @@
+[Match]
+Name=can0
+
+[CAN]
+BitRate=100k
+DataBitRate=500k
+FDMode=yes

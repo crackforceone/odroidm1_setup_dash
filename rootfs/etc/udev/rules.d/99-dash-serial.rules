@@ -1,0 +1,2 @@
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", ATTRS{serial}=="DC:06:75:69:5C:F4", SYMLINK+="tty-heater"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", ATTRS{manufacturer}=="wch.cn", SYMLINK+="tty-brightness"

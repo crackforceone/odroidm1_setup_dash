@@ -1,0 +1,16 @@
+/dts-v1/;
+/plugin/;
+
+/{
+	fragment@0 {
+		target = <&gpio2>;
+		__overlay__ {
+			alive24_pin: alive24-pin {
+				gpio-hog;
+				gpios = <26 0>;
+				output-high;
+				line-name = "alive24";
+			};
+		};
+	};
+};

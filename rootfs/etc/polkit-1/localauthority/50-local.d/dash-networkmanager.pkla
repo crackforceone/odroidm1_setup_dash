@@ -1,0 +1,4 @@
+[Allow dash (user @USER@) to start its Wi-Fi hotspot via NetworkManager]
+Identity=unix-user:@USER@
+Action=org.freedesktop.NetworkManager.network-control;org.freedesktop.NetworkManager.wifi.share.protected;org.freedesktop.NetworkManager.wifi.share.open
+ResultAny=yes

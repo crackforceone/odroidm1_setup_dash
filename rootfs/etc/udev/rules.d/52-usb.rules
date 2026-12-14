@@ -1,0 +1,12 @@
+# UGREEN Camera - first node
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTR{name}=="UGREEN Camera: UGREEN Camera", SYMLINK+="video6", MODE="0660", GROUP="video"
+ 
+# MacroSilicon Camera - first node
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTR{name}=="AFN_CAP: AFN_CAP", SYMLINK+="video9", MODE="0660", GROUP="video"
+#SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTR{name}=="ESP UVC Device: UVC CAM1", SYMLINK+="video9", MODE="0660", GROUP="video"
+
+#candlelight
+#SUBSYSTEM=="net", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="0025003B3630501120353355", NAME="can6"
+
+# CAN device on specific USB port (Bus 2, Port 1.4)
+SUBSYSTEM=="tty", KERNELS=="2-1.4", SYMLINK+="can-adapter", MODE="0660", GROUP="dialout"

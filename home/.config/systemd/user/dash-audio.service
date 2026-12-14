@@ -1,0 +1,13 @@
+[Unit]
+Description=dash audio chain (dash_out: Apple + XVF3800 reference, dash_mic: XVF3800 ch0), re-created on boot/resume/replug
+After=pulseaudio.service
+Wants=pulseaudio.service
+
+[Service]
+Type=simple
+ExecStart=@HOME@/.config/pulse/dash-audio.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

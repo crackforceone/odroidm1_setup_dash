@@ -1,0 +1,18 @@
+# Copy to setup.conf (not committed) and fill in. Read by setup.sh.
+
+# Login user that runs dash (auto-login on tty1, dash.service, PulseAudio user services)
+USER_NAME=odroid
+HOSTNAME=dash
+# Wi-Fi regulatory domain (iw reg get) and X keyboard layout
+COUNTRY=DE
+KEYMAP=de
+
+# Wireless Android Auto hotspot. The NetworkManager connection gets the SSID as its name,
+# and ~/dash/openauto.ini gets the same SSID/password.
+WIFI_SSID=dash
+WIFI_PSK=
+WIFI_CHANNEL=36
+
+# dash sources (install.sh clones openauto/aasdk itself)
+DASH_REPO=https://github.com/crackforceone/dash
+DASH_BRANCH=kmssink
