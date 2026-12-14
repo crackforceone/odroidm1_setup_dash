@@ -374,6 +374,7 @@ stage_check() {
     chk "Rockchip MPP decoder"                     gst-inspect-1.0 mppvideodec
     chk "librockchip-mpp1 installed"               bash -c "dpkg-query -W -f='\${Status}' librockchip-mpp1 | grep -q 'install ok installed'"
     chk "/dev/mpp_service accessible to $USER_NAME" bash -c "ls -l /dev/mpp_service | grep -q ' video ' && id -nG $USER_NAME | tr ' ' '\\n' | grep -qx video && stat -c %a /dev/mpp_service | grep -q '^66'"
+    chk "/dev/dma_heap/system accessible to video"   bash -c "stat -c %G:%a /dev/dma_heap/system | grep -q '^video:66'"
     chk "hantro_vpu not loaded (IRQ clash with MPP)" bash -c "! lsmod | grep -q '^hantro_vpu'"
     chk "libopenauto in /usr/local/lib"            test -e /usr/local/lib/libopenauto.so.2
     chk "dash built"                               test -x "$DASH_DIR/bin/dash"
