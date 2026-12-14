@@ -187,8 +187,9 @@ stage_system() {
     rm -f /etc/polkit-1/localauthority/50-local.d/dash-networkmanager.pkla
     systemctl daemon-reload
     systemctl enable dash.service can-setup.service
-    # eth0 stays on systemd-networkd (netplan); waiting for it only delays the boot (~6.5 s)
-    systemctl disable systemd-networkd-wait-online.service >/dev/null 2>&1
+    # eth0 stays on systemd-networkd (netplan); waiting for it only delays the boot (~6.5 s).
+    # netplan's generator re-enables it at every boot (enabled-runtime), so mask it.
+    systemctl mask systemd-networkd-wait-online.service >/dev/null 2>&1
     udevadm control --reload-rules
 
     # The hotspot is created in the dash stage: the Wi-Fi dongle needs the new kernel running.
