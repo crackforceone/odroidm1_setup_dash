@@ -13,6 +13,10 @@ Environment=XDG_RUNTIME_DIR=/run/user/@UID@
 Environment=QML_IMPORT_PATH=@HOME@/dash/assets
 Environment=DISPLAY=:0
 Environment=XAUTHORITY=@HOME@/.Xauthority
+# RK3568's RGA2 can only address the first 4 GB of RAM. On kernel 6.1 MPP's DMA-heap buffers
+# land above that on the 8 GB board ("RGA_BLIT fail: Bad address", no Android Auto video),
+# so mppvideodec must not use RGA for conversion.
+Environment=GST_MPP_NO_RGA=1
 WorkingDirectory=@HOME@/dash
 ExecStart=@HOME@/dash/bin/dash
 Restart=on-failure
