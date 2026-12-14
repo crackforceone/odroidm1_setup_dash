@@ -2,8 +2,9 @@
 # Odroid M1 dash (wireless Android Auto head unit) setup on Ubuntu 20.04.
 #
 #   cp setup.conf.example setup.conf && nano setup.conf     # Wi-Fi password etc.
-#   sudo ./setup.sh system     # packages, kernel, overlay, regulatory.db, services, hotspot   -> reboot
-#   ./setup.sh dash            # as the dash user: dash/openauto/PulseAudio 17 build, GStreamer, audio  -> reboot
+#   sudo ./setup.sh system     # packages, kernel, overlay, regulatory.db, services   -> reboot
+#   ./setup.sh dash            # as the dash user: dash/openauto/PulseAudio 17 build, GStreamer, audio, hotspot  -> reboot
+#   sudo ./setup.sh hotspot    # only the Wi-Fi hotspot (also part of dash; needs the 5.10 kernel running)
 #   ./setup.sh check           # read-only: compares the system with what dash needs
 #
 # Every step skips work that is already done, so a stage can be re-run after an error.
@@ -67,13 +68,20 @@ need_psk() {
 
 # Hotspot for wireless Android Auto (autoresume.md 4.3). No MAC binding, so any dongle works.
 # PMF stays at the default (off): this is what the resume timings were measured with.
+# Needs kernel $KVER running: the Wi-Fi dongle's driver (mt76x2u) only works there,
+# so the hotspot is created in the dash stage, after the reboot into that kernel.
 setup_hotspot() {
     local nm=(nmcli); [ "$(id -u)" -eq 0 ] || nm=(sudo nmcli)
-    if "${nm[@]}" -t -f NAME connection show | grep -qxF "$WIFI_SSID"; then
+    if [ "$(uname -r)" != "$KVER" ]; then
+        warn "running kernel $(uname -r), the Wi-Fi dongle needs $KVER: hotspot not created; reboot, then: sudo $0 hotspot"
+        return 1
+    fi
+    # Read-only queries work without root; only "connection add" needs it.
+    if nmcli -t -f NAME connection show | grep -qxF "$WIFI_SSID"; then
         info "NetworkManager connection '$WIFI_SSID' exists, left unchanged"; return 0
     fi
-    if ! "${nm[@]}" -t -f DEVICE device 2>/dev/null | grep -qx wlan0; then
-        warn "no wlan0 (Wi-Fi dongle plugged in?): hotspot not created; re-run this stage later"; return 1
+    if ! nmcli -t -f DEVICE device 2>/dev/null | grep -qx wlan0; then
+        warn "no wlan0 (Wi-Fi dongle plugged in?): hotspot not created; plug it in, then: sudo $0 hotspot"; return 1
     fi
     need_psk
     "${nm[@]}" connection add type wifi ifname wlan0 con-name "$WIFI_SSID" autoconnect yes ssid "$WIFI_SSID" \
@@ -160,8 +168,7 @@ stage_system() {
     systemctl enable dash.service can-setup.service
     udevadm control --reload-rules
 
-    step "Wireless Android Auto hotspot"
-    setup_hotspot || true
+    # The hotspot is created in the dash stage: the Wi-Fi dongle needs the new kernel running.
 
     echo
     echo "${c_ok}System stage done.${c_off} Reboot now (new kernel, overlay, regulatory.db, hostname):"
@@ -250,10 +257,12 @@ EOF
     fi
 
     step "Wireless Android Auto hotspot"
-    setup_hotspot || true
+    local hotspot_ok=1
+    setup_hotspot || hotspot_ok=0
 
     echo
     echo "${c_ok}dash stage done.${c_off} Remaining manual steps:"
+    [ $hotspot_ok -eq 1 ] || echo "${c_warn}  0. Hotspot NOT created (see warning above): sudo $0 hotspot${c_off}"
     echo "  1. sudo reboot"
     echo "  2. $REPO/setup.sh check"
     echo "  3. Pair the phone once through dash (writes LastBluetoothPair to ~/dash/openauto.ini)."
@@ -294,6 +303,7 @@ stage_check() {
     echo "Video"
     chk "GStreamer kmssink 1.22.12.1"              bash -c "gst-inspect-1.0 kmssink | grep -q '1.22.12.1'"
     chk "Rockchip MPP decoder"                     gst-inspect-1.0 mppvideodec
+    chk "/dev/mpp_service accessible to $USER_NAME" bash -c "ls -l /dev/mpp_service | grep -q ' video ' && id -nG $USER_NAME | tr ' ' '\\n' | grep -qx video && stat -c %a /dev/mpp_service | grep -q '^66'"
     chk "distro GStreamer packages held"           bash -c "apt-mark showhold | grep -qx libgstreamer1.0-0"
     chk "libopenauto in /usr/local/lib"            test -e /usr/local/lib/libopenauto.so.2
     chk "dash built"                               test -x "$DASH_DIR/bin/dash"
@@ -322,6 +332,7 @@ stage_check() {
 case "${1:-}" in
     system) stage_system ;;
     dash)   stage_dash ;;
+    hotspot) step "Wireless Android Auto hotspot"; setup_hotspot ;;
     check)  stage_check ;;
     *)      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
