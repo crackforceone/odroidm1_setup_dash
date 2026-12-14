@@ -134,6 +134,18 @@ stage_system() {
         grep -aq "fk_kvers \"$KVER\"" /boot/boot.scr || die "boot.scr still does not select $KVER"
     fi
 
+    step "cfg80211 with regulatory.db loader (Hardkernel's $KVER build lacks it)"
+    # Without it the regulatory domain stays 00 and the 5 GHz hotspot only starts after a scan.
+    # The deb depends on the exact kernel package version: rebuild with tools/build-cfg80211.sh.
+    local cf=("$REPO"/debs/cfg80211-regdb-"$KVER"_*_arm64.deb)
+    if [ ! -e "${cf[0]}" ]; then
+        warn "no debs/cfg80211-regdb-${KVER}_*.deb: build it with $REPO/tools/build-cfg80211.sh"
+    elif dpkg-query -W -f='${Version}' "cfg80211-regdb-$KVER" 2>/dev/null | grep -qx "$(dpkg-deb -f "${cf[0]}" Version)"; then
+        info "already installed"
+    else
+        apt-get install -y "${cf[0]}" || warn "cfg80211-regdb install failed (kernel package version changed? rebuild it)"
+    fi
+
     step "Device tree overlay alive24 (PIN 24 held high) and /boot/config.ini"
     # After the kernel: its package owns the dtbs directory.
     [ -d "$OVL_DIR" ] || die "$OVL_DIR missing"
