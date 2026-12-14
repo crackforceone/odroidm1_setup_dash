@@ -251,6 +251,10 @@ stage_dash() {
         sudo apt-get install -y "${sb[@]}" || die "Qt5 SerialBus debs failed to install"
     fi
 
+    # Boost 1.90 (26.04's default) dropped io_service (1.87) and boost_system (1.89), still used by
+    # aasdk, openauto and dash. 26.04 also has 1.83 (= 24.04's); the versions conflict, apt swaps them.
+    export BOOST_DEV_PKG=libboost1.83-all-dev
+
     step "dash dependencies (install.sh --deps)"
     # --deps on its own: older install.sh versions skip the option after --deps.
     (cd "$DASH_DIR" && ./install.sh --deps) || die "install.sh --deps failed"
