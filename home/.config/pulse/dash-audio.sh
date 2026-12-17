@@ -23,6 +23,14 @@
 #   - after every resume (logind PrepareForSleep=false).
 # Everything it does is idempotent. PulseAudio is restarted only as a last resort.
 #
+# Frozen PulseAudio: when the USB hubs lose power while audio plays (ignition off; on the test
+# bench the hubs are switched off by hand), PulseAudio can hang ("q overrun, queuing locally",
+# ignores SIGTERM). Every client call then blocks, including openauto closing its audio streams,
+# which keeps Android Auto from reconnecting until PulseAudio is gone. So every pactl call here
+# has a timeout, and freeze_watch kills and restarts a PulseAudio that stops answering. Right
+# after a power cut is also the safe moment for that: the Bluetooth dongle lost power too, so no
+# phone is connected (PulseAudio 17.0 can abort when it starts while a phone is connected).
+#
 # Phone side: the phone runs its own echo cancelling / noise reduction (HFP "NREC") on the call
 # mic signal unless the hands-free unit switches it off. Cleaning an already cleaned signal again
 # degrades the voice, so it is switched off on every phone connection (phone_nrec_off). The phone
@@ -46,6 +54,16 @@ LOG=$HOME/.config/pulse/dash-audio.log
 LOCK=$XDG_RUNTIME_DIR/dash-audio.lock
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+# All pactl calls time out instead of hanging on a frozen PulseAudio (see above).
+PACTL=$(command -v pactl)
+# Failed changes (not queries) are logged with their arguments.
+pactl() {
+    local rc=0
+    timeout 5 "$PACTL" "$@" || rc=$?
+    case "$rc:$1" in 0:*|*:stat|*:list|*:info) ;; *) log "pactl $* failed (rc $rc)";; esac
+    return $rc
+}
 
 # Keep the log small
 [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 200000 ] && tail -n 500 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
@@ -89,7 +107,7 @@ ensure_out() {
         # combine-sink does not reliably re-attach a slave that came back: rebuild it instead.
         if [ -z "$spk_ok" ] || [ -z "$ref_ok" ]; then
             log "an output of dash_out disappeared -> unloading it (streams are rescued, moved back later)"
-            module_of module-combine-sink sink_name=dash_out | xargs -r -n1 pactl unload-module
+            module_of module-combine-sink sink_name=dash_out | xargs -r -n1 timeout 5 "$PACTL" unload-module
         fi
     fi
     [ -n "$spk_ok" ] || { log "waiting: speaker not in PulseAudio"; return 1; }
@@ -117,6 +135,10 @@ ensure_mic() {
 
 move_streams() {
     local hw_sinks hw_sources
+    # Also called on its own (new streams), outside ensure: names detected there were set in a
+    # locked subshell and are gone. Without MIC_OUT the keepalive loopback would count as a
+    # stream to move (it can't be moved: sink_dont_move).
+    detect_hw
     # Streams that sit directly on any ALSA device -> move onto dash_out / dash_mic. Catches streams
     # opened before dash_* existed and streams module-rescue-streams parked elsewhere.
     # Left alone: the XVF3800 output (keepalive + dash_out's own reference stream), the modules'
@@ -140,7 +162,7 @@ ensure() {
     pactl stat >/dev/null 2>&1 || return 1
     detect_hw
     # Migration from the old setup: PulseAudio's own echo canceller is no longer used.
-    module_of module-echo-cancel sink_name=ec_ref | xargs -r -n1 pactl unload-module
+    module_of module-echo-cancel sink_name=ec_ref | xargs -r -n1 timeout 5 "$PACTL" unload-module
     local ok=0
     if [ -n "$(idx_of sinks "$MIC_OUT")" ]; then keepalive || ok=1; fi
     ensure_out || ok=1
@@ -197,6 +219,46 @@ ensure_retry() {
     return 1
 }
 
+# ---- Freeze watcher (background) ----
+# True if PulseAudio runs but does not answer: two status requests in a row time out.
+# (Not running at all is not a freeze: pactl then fails at once with "Connection refused".)
+pa_frozen() {
+    local _
+    for _ in 1 2; do
+        timeout 3 "$PACTL" stat >/dev/null 2>&1
+        [ $? -eq 124 ] || return 1
+    done
+    return 0
+}
+
+pa_kill_restart() {
+    log "PulseAudio frozen ($1) -> killing and restarting it"
+    systemctl --user kill --signal=SIGKILL pulseaudio.service
+    sleep 1
+    # pulseaudio.service restarts itself after the kill (Restart=on-failure); start is the backup.
+    systemctl --user start pulseaudio.service
+}
+
+# Checks every second for 20 s after a sound card appears or disappears (that's when PulseAudio
+# freezes), otherwise every 10 s.
+freeze_watch() {
+    local cards prev="" fast=0 tick=0
+    while true; do
+        cards=$(cat /proc/asound/cards 2>/dev/null)
+        [ "$cards" != "$prev" ] && { prev=$cards; fast=20; }
+        tick=$((tick + 1))
+        if [ $fast -gt 0 ] || [ $((tick % 10)) -eq 0 ]; then
+            [ $fast -gt 0 ] && fast=$((fast - 1))
+            if pa_frozen; then
+                pa_kill_restart "no answer for 6 s"
+                fast=0; prev=$(cat /proc/asound/cards 2>/dev/null)
+                sleep 10
+            fi
+        fi
+        sleep 1
+    done
+}
+
 # ---- Resume watcher (background) ----
 resume_watch() {
     dbus-monitor --system "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'" 2>/dev/null |
@@ -220,13 +282,14 @@ resume_watch() {
 log "dash-audio started (pid $$)"
 resume_watch &
 phone_watch &
+freeze_watch &
 trap 'kill 0' EXIT
 
 # ---- Main loop: follow PulseAudio events; restart if PulseAudio restarts ----
 while true; do
     until pactl stat >/dev/null 2>&1; do sleep 1; done
     ensure_retry 30
-    pactl subscribe 2>/dev/null | while read -r line; do
+    "$PACTL" subscribe 2>/dev/null | while read -r line; do
         case "$line" in
             *"'new' on card"*|*"'remove' on card"*|*"'new' on sink #"*|*"'remove' on sink #"*|*"'new' on source #"*|*"'remove' on source #"*)
                 # Collect the burst of events, then act once
