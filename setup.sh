@@ -169,6 +169,24 @@ stage_system() {
         grep -q '^REGDOMAIN=' /etc/default/crda || echo "REGDOMAIN=$COUNTRY" >> /etc/default/crda
     fi
 
+    step "eth0: fixed MAC address"
+    # The vendor kernel can't read the Ethernet MAC from Rockchip's vendor storage ("rk_vendor_read
+    # eth mac address failed") and makes up a random one at every boot, which the router answers
+    # with a new DHCP address. Use a locally administered MAC derived from the SoC serial instead:
+    # the same on every boot and after a reinstall, different per board. It is reported to the
+    # kernel as a permanent address, so systemd's MACAddressPolicy=persistent doesn't step in.
+    local serial mac
+    serial=$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)
+    [ -n "$serial" ] || serial=$(awk '/^Serial/{print $3}' /proc/cpuinfo)
+    if [ -n "$serial" ]; then
+        mac=02:$(printf '%s' "eth0-$serial" | sha256sum | cut -c1-10 | sed 's/../&:/g; s/:$//')
+        printf 'network:\n  version: 2\n  ethernets:\n    eth0:\n      macaddress: "%s"\n' "$mac" > /etc/netplan/02-dash-eth0-mac.yaml
+        chmod 600 /etc/netplan/02-dash-eth0-mac.yaml
+        info "eth0 MAC $mac (from serial $serial), takes effect after reboot"
+    else
+        warn "no SoC serial found: eth0 keeps a random MAC (new DHCP address every boot)"
+    fi
+
     step "Hostname $HOSTNAME"
     if [ "$(cat /etc/hostname)" != "$HOSTNAME" ]; then
         cp -n /etc/hostname /etc/hostname.backup
@@ -202,6 +220,9 @@ stage_system() {
     # eth0 stays on systemd-networkd (netplan); waiting for it only delays the boot (~6.5 s).
     # netplan's generator re-enables it at every boot (enabled-runtime), so mask it.
     systemctl mask systemd-networkd-wait-online.service >/dev/null 2>&1
+    # Same for NetworkManager's: nothing here needs "online", and when the hotspot can't start
+    # (e.g. on a "No IR" channel) it holds graphical.target back for its full 60 s timeout.
+    systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1
     udevadm control --reload-rules
 
     # The hotspot is created in the dash stage: the Wi-Fi dongle needs the new kernel running.
@@ -372,6 +393,8 @@ stage_check() {
     echo "Video"
     chk "GStreamer kmssink"                        gst-inspect-1.0 kmssink
     chk "Rockchip MPP decoder"                     gst-inspect-1.0 mppvideodec
+    chk "eth0 MAC fixed (netplan)"                  bash -c "grep -qi \"\$(cat /sys/class/net/eth0/address)\" /etc/netplan/02-dash-eth0-mac.yaml"
+    chk "eth0 not managed by NetworkManager"       bash -c "nmcli -t -g GENERAL.STATE device show eth0 | grep -q '^10 '"
     chk "librockchip-mpp1 installed"               bash -c "dpkg-query -W -f='\${Status}' librockchip-mpp1 | grep -q 'install ok installed'"
     chk "/dev/mpp_service accessible to $USER_NAME" bash -c "ls -l /dev/mpp_service | grep -q ' video ' && id -nG $USER_NAME | tr ' ' '\\n' | grep -qx video && stat -c %a /dev/mpp_service | grep -q '^66'"
     chk "/dev/dma_heap/system accessible to video"   bash -c "stat -c %G:%a /dev/dma_heap/system | grep -q '^video:66'"
