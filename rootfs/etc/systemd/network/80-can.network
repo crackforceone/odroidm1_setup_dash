@@ -1,7 +1,9 @@
+# can0 is set up by can-setup.service (/usr/local/sbin/can0-up), not by systemd-networkd: on the
+# vendor kernel networkd's [CAN] settings fail ("Failed to set CAN interface configurations:
+# Operation not supported"), and at every resume networkd took can0 down and left it down.
+# This file stays (instead of being deleted) so it replaces the old [CAN] version on existing systems.
 [Match]
 Name=can0
 
-[CAN]
-BitRate=100k
-DataBitRate=500k
-FDMode=yes
+[Link]
+Unmanaged=yes

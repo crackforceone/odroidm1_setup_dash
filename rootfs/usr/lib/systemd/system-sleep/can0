@@ -1,0 +1,6 @@
+#!/bin/sh
+# systemd-sleep hook: after a resume, make sure can0 is up as configured again. can0-up changes
+# nothing when it is (the driver normally keeps it up across suspend).
+case "$1" in
+    post) /usr/local/sbin/can0-up || true ;;
+esac

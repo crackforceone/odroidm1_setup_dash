@@ -73,7 +73,7 @@ I checked the 6.1 kernel package's config and device tree:
 | File | Change |
 |---|---|
 | `rootfs/etc/polkit-1/localauthority/50-local.d/dash-networkmanager.pkla` | **Replace.** polkitd 127 ignores `.pkla` files. New file `rootfs/etc/polkit-1/rules.d/50-dash-networkmanager.rules` (below). Install it with mode 644, root-owned |
-| `rootfs/etc/systemd/system/can-setup.service` | `ifconfig can0 up` → `ip link set can0 up` (`net-tools` is not installed on server). Or drop the unit and use `80-can.network`, if systemd-networkd manages can0 on the image |
+| `rootfs/etc/systemd/system/can-setup.service` | `ifconfig can0 up` → `ip link set can0 up` (`net-tools` is not installed on server). **Don't** use `80-can.network` with a `[CAN]` section instead: on the 6.1 vendor kernel networkd fails with "Failed to set CAN interface configurations: Operation not supported" and at resume takes can0 down and leaves it down. Now: `can0-up` run by the unit (when can0 appears) and a system-sleep hook, networkd `Unmanaged=yes` for can0 |
 | `rootfs/etc/udev/rules.d/60-rockchip-mpp.rules` | Keep. Check the device names on 6.1 (`/dev/mpp_service`, `/dev/rga`) |
 | `rootfs/etc/NetworkManager/conf.d/*`, `sudoers.d`, `logind.conf.d`, `getty@tty1` override, other udev rules | Unchanged |
 | `home/.config/pulse/default.pa` | Check against the distro PulseAudio 17 `default.pa`. Remove `module-rescue-streams` (logged as obsolete) |

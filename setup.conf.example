@@ -25,6 +25,11 @@ WIFI_CHANNEL=149
 #WIFI_DRIVERS="iwlwifi-lar mt7922"
 WIFI_DRIVERS=
 
+# Internal CAN (can0, overlay can0): bitrate and CAN FD data bitrate in bit/s.
+# Empty CAN_DBITRATE = classic CAN without FD.
+CAN_BITRATE=100000
+CAN_DBITRATE=500000
+
 # dash sources (install.sh clones openauto/aasdk itself)
 DASH_REPO=https://github.com/crackforceone/dash
 DASH_BRANCH=kmssink

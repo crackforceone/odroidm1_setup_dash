@@ -31,19 +31,24 @@ die()  { echo "${c_err}ERROR: $*${c_off}" >&2; exit 1; }
 # shellcheck source=setup.conf.example
 . "$REPO/setup.conf"
 : "${USER_NAME:?}" "${HOSTNAME:?}" "${COUNTRY:?}" "${KEYMAP:?}" "${WIFI_SSID:?}" "${WIFI_CHANNEL:?}" "${DASH_REPO:?}" "${DASH_BRANCH:?}"
+# CAN (older setup.conf files don't have these: the values the car uses)
+CAN_BITRATE=${CAN_BITRATE:-100000}
+CAN_DBITRATE=${CAN_DBITRATE-500000}
+[[ $CAN_BITRATE =~ ^[0-9]+$ ]] || die "CAN_BITRATE must be a number (bit/s), not '$CAN_BITRATE'"
+[[ $CAN_DBITRATE =~ ^[0-9]*$ ]] || die "CAN_DBITRATE must be a number (bit/s) or empty, not '$CAN_DBITRATE'"
 id "$USER_NAME" >/dev/null 2>&1 || die "user $USER_NAME does not exist"
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 USER_UID=$(id -u "$USER_NAME")
 DASH_DIR=$USER_HOME/dash
 
 # render SRC DST [MODE]: copy a template, filling in @USER@ @HOME@ @UID@ @COUNTRY@ @KEYMAP@
-# @WIFI_SSID@ @WIFI_PSK@. Literal replacement, so any characters in the values are safe.
+# @WIFI_SSID@ @WIFI_PSK@ @CAN_BITRATE@ @CAN_DBITRATE@. Literal replacement, so any characters in the values are safe.
 # An existing, different DST is kept as DST.bak-setup (once).
 render() {
     local src=$1 dst=$2 mode=${3:-644} tmp
     tmp=$(mktemp)
     R_USER=$USER_NAME R_HOME=$USER_HOME R_UID=$USER_UID R_COUNTRY=$COUNTRY R_KEYMAP=$KEYMAP \
-    R_SSID=$WIFI_SSID R_PSK=${WIFI_PSK:-} awk '
+    R_SSID=$WIFI_SSID R_PSK=${WIFI_PSK:-} R_CANBR=$CAN_BITRATE R_CANDBR=$CAN_DBITRATE awk '
         function rep(s, from, to,   out, i) {
             out = ""
             while ((i = index(s, from)) > 0) { out = out substr(s, 1, i - 1) to; s = substr(s, i + length(from)) }
@@ -53,7 +58,8 @@ render() {
             $0 = rep($0, "@USER@", ENVIRON["R_USER"]);       $0 = rep($0, "@HOME@", ENVIRON["R_HOME"])
             $0 = rep($0, "@UID@", ENVIRON["R_UID"]);         $0 = rep($0, "@COUNTRY@", ENVIRON["R_COUNTRY"])
             $0 = rep($0, "@KEYMAP@", ENVIRON["R_KEYMAP"]);   $0 = rep($0, "@WIFI_SSID@", ENVIRON["R_SSID"])
-            $0 = rep($0, "@WIFI_PSK@", ENVIRON["R_PSK"]);    print
+            $0 = rep($0, "@WIFI_PSK@", ENVIRON["R_PSK"])
+            $0 = rep($0, "@CAN_BITRATE@", ENVIRON["R_CANBR"]); $0 = rep($0, "@CAN_DBITRATE@", ENVIRON["R_CANDBR"]); print
         }' "$src" > "$tmp"
     if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then rm -f "$tmp"; return 0; fi
     if [ -f "$dst" ] && [ ! -e "$dst.bak-setup" ]; then cp -p "$dst" "$dst.bak-setup"; info "backup: $dst.bak-setup"; fi
@@ -253,13 +259,24 @@ stage_system() {
                 tmp=$(mktemp); render "$REPO/rootfs/$f" "$tmp" 440
                 if visudo -cqf "$tmp"; then render "$REPO/rootfs/$f" "/$f" 440; else warn "sudoers check failed for $f, not installed"; fi
                 rm -f "$tmp" "$tmp.bak-setup" ;;
+            usr/local/sbin/*|usr/lib/systemd/system-sleep/*)
+                render "$REPO/rootfs/$f" "/$f" 755 ;;
             *)  render "$REPO/rootfs/$f" "/$f" ;;
         esac
     done
     # polkitd 127 ignores .pkla files: replaced by rootfs/etc/polkit-1/rules.d/50-dash-networkmanager.rules
     rm -f /etc/polkit-1/localauthority/50-local.d/dash-networkmanager.pkla
     systemctl daemon-reload
-    systemctl enable dash.service can-setup.service
+    systemctl enable dash.service
+    # reenable: drops the links of older versions of the unit (multi-user.target, sleep.target...)
+    # and hooks it onto the can0 device instead.
+    systemctl reenable can-setup.service
+    # networkd stops touching can0 (80-can.network: Unmanaged=yes); then can0 is set up now if the
+    # vendor kernel already runs (on the first run can0 only appears after the reboot).
+    networkctl reload >/dev/null 2>&1 || true
+    if [ -e /sys/class/net/can0 ]; then
+        systemctl restart can-setup.service || warn "can0 setup failed: journalctl -t can0-up -u can-setup"
+    fi
     # eth0 stays on systemd-networkd (netplan); waiting for it only delays the boot (~6.5 s).
     # netplan's generator re-enables it at every boot (enabled-runtime), so mask it.
     systemctl mask systemd-networkd-wait-online.service >/dev/null 2>&1
@@ -427,9 +444,12 @@ stage_check() {
     if [[ " ${WIFI_DRIVERS:-} " == *" iwlwifi-lar "* ]]; then
         chk "iwlwifi lar_mcc=$COUNTRY"             bash -c "grep -qx 'options iwlwifi lar_mcc=$COUNTRY' /etc/modprobe.d/iwlwifi-dash.conf"
     fi
-    chk "can0 up"                                  bash -c "ip link show can0 | grep -q 'state UP'"
+    chk "overlay can0 enabled in /boot/config.ini" bash -c "grep -E '^overlays=' /boot/config.ini | grep -qw can0"
+    chk "can0 up: ${CAN_BITRATE} bit/s${CAN_DBITRATE:+, FD ${CAN_DBITRATE} bit/s}, restart-ms" /usr/local/sbin/can0-up --check
+    chk "systemd-networkd leaves can0 alone"       bash -c "networkctl list can0 --no-legend | grep -qw unmanaged"
+    chk "can0 resume hook installed"               test -x /usr/lib/systemd/system-sleep/can0
     chk "dash.service enabled"                     systemctl is-enabled dash.service
-    chk "can-setup.service enabled"                systemctl is-enabled can-setup.service
+    chk "can-setup.service runs when can0 appears" test -L /etc/systemd/system/sys-subsystem-net-devices-can0.device.wants/can-setup.service
 
     echo "Network / resume (autoresume.md)"
     chk "hotspot connection '$WIFI_SSID' (AP, 5 GHz)" bash -c "nmcli -g 802-11-wireless.mode,802-11-wireless.band connection show '$WIFI_SSID' | tr '\n' ' ' | grep -q 'ap a'"

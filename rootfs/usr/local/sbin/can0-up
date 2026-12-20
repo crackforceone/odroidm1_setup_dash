@@ -1,0 +1,60 @@
+#!/bin/sh
+# Brings the internal CAN interface can0 up with the bitrates from setup.conf (filled in by setup.sh).
+# Safe to run any time: when can0 is already up as configured it changes nothing.
+# Run by can-setup.service whenever can0 appears, and by the system-sleep hook after a resume.
+#
+#   can0-up            configure and bring up if needed
+#   can0-up --check    only report: exit 0 if can0 is up as configured, 1 if not
+#
+# restart-ms: after bus-off (e.g. a disturbed bus while the car starts) the controller restarts by
+# itself after that many ms; with 0 can0 would stay dead until someone resets it.
+
+IF=can0
+BITRATE=@CAN_BITRATE@
+DBITRATE=@CAN_DBITRATE@     # empty: classic CAN, no FD
+RESTART_MS=100
+
+log() { echo "can0-up: $*"; logger -t can0-up "$*" 2>/dev/null || true; }
+
+configured() {
+    [ -e "/sys/class/net/$IF" ] || return 1
+    flags=$(cat "/sys/class/net/$IF/flags")
+    [ $((flags & 1)) -eq 1 ] || return 1                       # IFF_UP
+    d=$(ip -details link show "$IF") || return 1
+    echo "$d" | grep -q " bitrate $BITRATE " || return 1
+    echo "$d" | grep -Eq "restart-ms $RESTART_MS( |\$)" || return 1
+    if [ -n "$DBITRATE" ]; then
+        echo "$d" | grep -q "can <[^>]*FD" || return 1
+        echo "$d" | grep -q " dbitrate $DBITRATE " || return 1
+    else
+        ! echo "$d" | grep -q "can <[^>]*FD" || return 1
+    fi
+    return 0
+}
+
+if [ "${1:-}" = "--check" ]; then
+    configured
+    exit $?
+fi
+
+if [ ! -e "/sys/class/net/$IF" ]; then
+    log "$IF not present (overlay can0 in /boot/config.ini?)"
+    exit 1
+fi
+configured && exit 0
+
+if [ -n "$DBITRATE" ]; then
+    set -- bitrate "$BITRATE" dbitrate "$DBITRATE" fd on restart-ms "$RESTART_MS"
+else
+    set -- bitrate "$BITRATE" fd off restart-ms "$RESTART_MS"
+fi
+ip link set "$IF" down &&
+ip link set "$IF" type can "$@" &&
+ip link set "$IF" up
+rc=$?
+if [ $rc -eq 0 ] && configured; then
+    log "$IF up: $*"
+else
+    log "FAILED to bring $IF up with: $* (exit $rc)"
+    exit 1
+fi
