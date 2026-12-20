@@ -94,6 +94,30 @@ setup_hotspot() {
 }
 
 # ================================================================ stage: system (root)
+# install_kmod_deb NAME BUILD_SCRIPT: installs debs/NAME-$KVER_*_arm64.deb (kernel modules for the
+# vendor kernel, depending on its exact package version) unless that version is installed already.
+# Only warns: the system still boots, and the hotspot may use another card.
+install_kmod_deb() {
+    local name=$1 script=$2
+    local deb=("$REPO"/debs/"$name"-"$KVER"_*_arm64.deb)
+    if [ ! -e "${deb[0]}" ]; then
+        warn "no debs/${name}-${KVER}_*.deb: build it with $REPO/tools/$script"
+    elif dpkg-query -W -f='${Version}' "$name-$KVER" 2>/dev/null | grep -qx "$(dpkg-deb -f "${deb[0]}" Version)"; then
+        info "$name already installed"
+    else
+        apt-get install -y "${deb[0]}" || warn "$name install failed (kernel package version changed? rebuild it with tools/$script)"
+    fi
+}
+
+# Optional Wi-Fi drivers (WIFI_DRIVERS in setup.conf) and their build scripts.
+WIFI_DRIVERS_KNOWN="iwlwifi-lar mt7922"
+wifi_driver_script() {
+    case $1 in
+        iwlwifi-lar) echo build-iwlwifi.sh ;;
+        mt7922)      echo build-mt7922.sh ;;
+    esac
+}
+
 stage_system() {
     [ "$(id -u)" -eq 0 ] || die "run as root: sudo $0 system"
 
@@ -137,14 +161,33 @@ stage_system() {
     step "cfg80211 with regulatory.db loader (Hardkernel's $KVER build lacks it)"
     # Without it the regulatory domain stays 00 and the 5 GHz hotspot only starts after a scan.
     # The deb depends on the exact kernel package version: rebuild with tools/build-cfg80211.sh.
-    local cf=("$REPO"/debs/cfg80211-regdb-"$KVER"_*_arm64.deb)
-    if [ ! -e "${cf[0]}" ]; then
-        warn "no debs/cfg80211-regdb-${KVER}_*.deb: build it with $REPO/tools/build-cfg80211.sh"
-    elif dpkg-query -W -f='${Version}' "cfg80211-regdb-$KVER" 2>/dev/null | grep -qx "$(dpkg-deb -f "${cf[0]}" Version)"; then
-        info "already installed"
-    else
-        apt-get install -y "${cf[0]}" || warn "cfg80211-regdb install failed (kernel package version changed? rebuild it)"
+    install_kmod_deb cfg80211-regdb build-cfg80211.sh
+
+    step "Optional Wi-Fi drivers (WIFI_DRIVERS): ${WIFI_DRIVERS:-none}"
+    local drv
+    for drv in ${WIFI_DRIVERS:-}; do
+        if [ -z "$(wifi_driver_script "$drv")" ]; then
+            warn "unknown WIFI_DRIVERS entry '$drv' (known: $WIFI_DRIVERS_KNOWN)"
+            continue
+        fi
+        install_kmod_deb "$drv" "$(wifi_driver_script "$drv")"
+    done
+    # The patched iwlwifi hands the country to the firmware (LAR) at load time.
+    if [[ " ${WIFI_DRIVERS:-} " == *" iwlwifi-lar "* ]]; then
+        local conf=/etc/modprobe.d/iwlwifi-dash.conf
+        if [ "$(cat "$conf" 2>/dev/null)" != "options iwlwifi lar_mcc=$COUNTRY" ]; then
+            echo "options iwlwifi lar_mcc=$COUNTRY" > "$conf"
+            info "wrote $conf (lar_mcc=$COUNTRY), takes effect after reboot"
+        fi
     fi
+    # Not selected but installed (e.g. from an earlier run): only point it out, removing a driver
+    # the hotspot might be running on is left to the user.
+    for drv in $WIFI_DRIVERS_KNOWN; do
+        [[ " ${WIFI_DRIVERS:-} " == *" $drv "* ]] && continue
+        if dpkg-query -W -f='${Status}' "$drv-$KVER" 2>/dev/null | grep -q 'install ok installed'; then
+            info "$drv-$KVER is installed but not in WIFI_DRIVERS (remove with: sudo apt remove $drv-$KVER)"
+        fi
+    done
 
     step "Device tree overlay alive24 (PIN 24 held high) and /boot/config.ini"
     # After the kernel: its package owns the dtbs directory.
@@ -377,6 +420,13 @@ stage_check() {
     chk "regulatory.db from this repo"             cmp "$REPO/firmware/regulatory.db" /lib/firmware/regulatory.db
     chk "regulatory.db diverted from wireless-regdb" bash -c "dpkg-divert --list /lib/firmware/regulatory.db | grep -q ."
     chk "regulatory domain $COUNTRY"               bash -c "iw reg get | grep -q 'country $COUNTRY'"
+    for drv in ${WIFI_DRIVERS:-}; do
+        [ -n "$(wifi_driver_script "$drv")" ] || continue
+        chk "Wi-Fi driver $drv installed"          bash -c "dpkg-query -W -f='\${Status}' '$drv-$KVER' | grep -q 'install ok installed'"
+    done
+    if [[ " ${WIFI_DRIVERS:-} " == *" iwlwifi-lar "* ]]; then
+        chk "iwlwifi lar_mcc=$COUNTRY"             bash -c "grep -qx 'options iwlwifi lar_mcc=$COUNTRY' /etc/modprobe.d/iwlwifi-dash.conf"
+    fi
     chk "can0 up"                                  bash -c "ip link show can0 | grep -q 'state UP'"
     chk "dash.service enabled"                     systemctl is-enabled dash.service
     chk "can-setup.service enabled"                systemctl is-enabled can-setup.service

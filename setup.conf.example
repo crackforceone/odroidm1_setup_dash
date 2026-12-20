@@ -11,7 +11,19 @@ KEYMAP=de
 # and ~/dash/openauto.ini gets the same SSID/password.
 WIFI_SSID=dash
 WIFI_PSK=
-WIFI_CHANNEL=36
+# 149 (5745 MHz, up to 80 MHz wide) works with every card below. 36-48 work with the mt76x2u dongle
+# and MT7922, but not with Intel cards (their firmware marks them "No IR": no access point).
+WIFI_CHANNEL=149
+
+# Optional Wi-Fi drivers for M.2 cards, installed from debs/ (built for the vendor kernel, rebuild
+# with the script in tools/ after a kernel update). Space-separated; empty = none. The default
+# USB dongle (MT7612U, mt76x2u) needs none of them.
+#   iwlwifi-lar  Intel cards (e.g. 8265): iwlwifi that accepts lar_mcc=$COUNTRY, without which the
+#                firmware allows no access point. Use WIFI_CHANNEL=149.     tools/build-iwlwifi.sh
+#   mt7922       MediaTek MT7922 / MT7921 cards (Hardkernel's kernel lacks the driver).
+#                                                                           tools/build-mt7922.sh
+#WIFI_DRIVERS="iwlwifi-lar mt7922"
+WIFI_DRIVERS=
 
 # dash sources (install.sh clones openauto/aasdk itself)
 DASH_REPO=https://github.com/crackforceone/dash

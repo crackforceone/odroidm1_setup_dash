@@ -29,6 +29,7 @@ Files in `rootfs/` and `home/` are templates: `@USER@`, `@HOME@`, `@UID@`, `@COU
 
 ## Hardware assumptions
 
-- Wi-Fi dongle with 5 GHz AP mode (MT7612U / mt76x2u). Hotspot: channel 36, WPA2, PMF off, no MAC binding.
+- Wi-Fi dongle with 5 GHz AP mode (MT7612U / mt76x2u). Hotspot: channel `WIFI_CHANNEL` (149 by default), WPA2, PMF off, no MAC binding.
+- Optional M.2 Wi-Fi cards instead, via `WIFI_DRIVERS` in `setup.conf`: `iwlwifi-lar` (Intel, e.g. 8265; channel 149 and up only) and `mt7922` (MediaTek MT7922/MT7921). Their drivers are debs in `debs/` built for the vendor kernel by `tools/build-iwlwifi.sh` and `tools/build-mt7922.sh`; rebuild them after a kernel update.
 - Audio: reSpeaker XVF3800 (mic + echo reference) and an Apple USB-C jack adapter (speakers). `dash-audio.sh` finds both by name (`MIC_MATCH`, `SPK_MATCH`); set the names at the top of the script to override.
 - CAN: internal can0 (overlay `can0`), 100 kbit/s, CAN FD data 500 kbit/s.

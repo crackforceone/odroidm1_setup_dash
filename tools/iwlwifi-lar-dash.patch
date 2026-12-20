@@ -1,0 +1,125 @@
+diff --git a/drivers/net/wireless/intel/iwlwifi/iwl-drv.c b/drivers/net/wireless/intel/iwlwifi/iwl-drv.c
+index 789393a..f04c241 100644
+--- a/drivers/net/wireless/intel/iwlwifi/iwl-drv.c
++++ b/drivers/net/wireless/intel/iwlwifi/iwl-drv.c
+@@ -1954,3 +1954,11 @@ MODULE_PARM_DESC(remove_when_gone,
+ module_param_named(disable_11ax, iwlwifi_mod_params.disable_11ax, bool,
+ 		   S_IRUGO);
+ MODULE_PARM_DESC(disable_11ax, "Disable HE capabilities (default: false)");
++
++module_param_named(lar_disable, iwlwifi_mod_params.lar_disable, bool, 0444);
++MODULE_PARM_DESC(lar_disable,
++		 "Disable location aware regulatory, use cfg80211's regulatory domain (default: false)");
++
++module_param_named(lar_mcc, iwlwifi_mod_params.lar_mcc, charp, 0444);
++MODULE_PARM_DESC(lar_mcc,
++		 "Country for location aware regulatory at start, as if from the BIOS, e.g. DE (default: none)");
+diff --git a/drivers/net/wireless/intel/iwlwifi/iwl-modparams.h b/drivers/net/wireless/intel/iwlwifi/iwl-modparams.h
+index d0b4d02..cf49e13 100644
+--- a/drivers/net/wireless/intel/iwlwifi/iwl-modparams.h
++++ b/drivers/net/wireless/intel/iwlwifi/iwl-modparams.h
+@@ -85,6 +85,19 @@ struct iwl_mod_params {
+ 	bool remove_when_gone;
+ 	u32 enable_ini;
+ 	bool disable_11be;
++	/**
++	 * @lar_disable: dash patch: don't use the firmware's location aware
++	 *	regulatory; the channel list comes from the NVM and cfg80211's
++	 *	regulatory domain, with the NVM's "no initiate radiation" flags
++	 *	dropped on non-radar 5 GHz channels.
++	 */
++	bool lar_disable;
++	/**
++	 * @lar_mcc: dash patch: country (ISO 3166 alpha2, e.g. "DE") given to
++	 *	the firmware at start as if it came from the BIOS (ACPI WRDD),
++	 *	so LAR knows the country without seeing other access points.
++	 */
++	char *lar_mcc;
+ };
+ 
+ static inline bool iwl_enable_rx_ampdu(void)
+diff --git a/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c b/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c
+index 9040da3..a9e9475 100644
+--- a/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c
++++ b/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c
+@@ -322,6 +322,15 @@ static u32 iwl_get_channel_flags(u8 ch_num, int ch_idx, enum nl80211_band band,
+ 	if (nvm_flags & NVM_CHANNEL_RADAR)
+ 		flags |= IEEE80211_CHAN_RADAR;
+ 
++	/*
++	 * dash patch: with LAR disabled, leave "may we transmit first" on
++	 * 5 GHz to cfg80211's regulatory domain, which these NVMs otherwise
++	 * override with a blanket NO_IR. Radar channels keep it (no DFS master).
++	 */
++	if (iwlwifi_mod_params.lar_disable && band == NL80211_BAND_5GHZ &&
++	    !(nvm_flags & NVM_CHANNEL_RADAR))
++		flags &= ~IEEE80211_CHAN_NO_IR;
++
+ 	if (nvm_flags & NVM_CHANNEL_INDOOR_ONLY)
+ 		flags |= IEEE80211_CHAN_INDOOR_ONLY;
+ 
+@@ -1265,7 +1274,7 @@ iwl_parse_nvm_data(struct iwl_trans *trans, const struct iwl_cfg *cfg,
+ 		return NULL;
+ 	}
+ 
+-	if (lar_enabled &&
++	if (lar_enabled && !iwlwifi_mod_params.lar_disable &&
+ 	    fw_has_capa(&fw->ucode_capa, IWL_UCODE_TLV_CAPA_LAR_SUPPORT))
+ 		sbands_flags |= IWL_NVM_SBANDS_FLAGS_LAR;
+ 
+@@ -1789,6 +1798,7 @@ struct iwl_nvm_data *iwl_get_nvm(struct iwl_trans *trans,
+ 	nvm->valid_rx_ant = (u8)le32_to_cpu(rsp->phy_sku.rx_chains);
+ 
+ 	if (le32_to_cpu(rsp->regulatory.lar_enabled) &&
++	    !iwlwifi_mod_params.lar_disable &&
+ 	    fw_has_capa(&fw->ucode_capa,
+ 			IWL_UCODE_TLV_CAPA_LAR_SUPPORT)) {
+ 		nvm->lar_enabled = true;
+diff --git a/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h b/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
+index f5c921c..f53a622 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
+@@ -1279,6 +1279,9 @@ static inline bool iwl_mvm_is_lar_supported(struct iwl_mvm *mvm)
+ 	bool tlv_lar = fw_has_capa(&mvm->fw->ucode_capa,
+ 				   IWL_UCODE_TLV_CAPA_LAR_SUPPORT);
+ 
++	if (iwlwifi_mod_params.lar_disable)
++		return false;
++
+ 	/*
+ 	 * Enable LAR only if it is supported by the FW (TLV) &&
+ 	 * enabled in the NVM
+diff --git a/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c b/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c
+index fdf60af..1021291 100644
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c
+@@ -6,6 +6,7 @@
+  */
+ #include <linux/firmware.h>
+ #include <linux/rtnetlink.h>
++#include <linux/ctype.h>
+ #include "iwl-trans.h"
+ #include "iwl-csr.h"
+ #include "mvm.h"
+@@ -546,7 +547,20 @@ int iwl_mvm_init_mcc(struct iwl_mvm *mvm)
+ 	if (IS_ERR_OR_NULL(regd))
+ 		return -EIO;
+ 
+-	if (iwl_mvm_is_wifi_mcc_supported(mvm) &&
++	/* dash patch: lar_mcc stands in for ACPI WRDD, which ARM boards lack */
++	if (iwlwifi_mod_params.lar_mcc &&
++	    strlen(iwlwifi_mod_params.lar_mcc) == 2) {
++		mcc[0] = toupper(iwlwifi_mod_params.lar_mcc[0]);
++		mcc[1] = toupper(iwlwifi_mod_params.lar_mcc[1]);
++		mcc[2] = '\0';
++		IWL_INFO(mvm, "LAR: country %s from module parameter lar_mcc\n",
++			 mcc);
++		kfree(regd);
++		regd = iwl_mvm_get_regdomain(mvm->hw->wiphy, mcc,
++					     MCC_SOURCE_BIOS, NULL);
++		if (IS_ERR_OR_NULL(regd))
++			return -EIO;
++	} else if (iwl_mvm_is_wifi_mcc_supported(mvm) &&
+ 	    !iwl_acpi_get_mcc(mvm->dev, mcc)) {
+ 		kfree(regd);
+ 		regd = iwl_mvm_get_regdomain(mvm->hw->wiphy, mcc,
