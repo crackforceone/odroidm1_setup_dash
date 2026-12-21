@@ -25,6 +25,14 @@ WIFI_CHANNEL=149
 #WIFI_DRIVERS="iwlwifi-lar mt7922"
 WIFI_DRIVERS=
 
+# eth0 MAC address. With Petitboot skipped (skip_spiboot=true in the SPI U-Boot environment) nothing
+# passes the board's own MAC from the SPI flash to Linux, and eth0 gets a random one at every boot
+# (new DHCP address each time). setup hands this one to U-Boot (ethaddr), which writes it into the
+# device tree, so the network driver owns it, as in the Yocto build. Use the board's original MAC
+# (Hardkernel prefix 00:1e:06) to keep the same address as other systems on this board.
+# Empty: a fixed MAC derived from the SoC serial (locally administered, 02:...).
+ETH_MAC=
+
 # Internal CAN (can0, overlay can0): bitrate and CAN FD data bitrate in bit/s.
 # Empty CAN_DBITRATE = classic CAN without FD.
 CAN_BITRATE=100000

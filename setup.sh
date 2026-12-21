@@ -36,6 +36,11 @@ CAN_BITRATE=${CAN_BITRATE:-100000}
 CAN_DBITRATE=${CAN_DBITRATE-500000}
 [[ $CAN_BITRATE =~ ^[0-9]+$ ]] || die "CAN_BITRATE must be a number (bit/s), not '$CAN_BITRATE'"
 [[ $CAN_DBITRATE =~ ^[0-9]*$ ]] || die "CAN_DBITRATE must be a number (bit/s) or empty, not '$CAN_DBITRATE'"
+ETH_MAC=$(printf '%s' "${ETH_MAC:-}" | tr 'A-F' 'a-f')
+if [ -n "$ETH_MAC" ]; then
+    [[ $ETH_MAC =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] || die "ETH_MAC must look like 00:1e:06:12:34:56, not '$ETH_MAC'"
+    (( 0x${ETH_MAC:0:2} & 1 )) && die "ETH_MAC $ETH_MAC is a multicast address (first byte must be even)"
+fi
 id "$USER_NAME" >/dev/null 2>&1 || die "user $USER_NAME does not exist"
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 USER_UID=$(id -u "$USER_NAME")
@@ -100,6 +105,20 @@ setup_hotspot() {
 }
 
 # ================================================================ stage: system (root)
+# eth0's MAC: ETH_MAC from setup.conf, else one derived from the SoC serial (locally administered,
+# the same on every boot and after a reinstall, different per board). Empty if neither is available.
+eth_mac() {
+    if [ -n "$ETH_MAC" ]; then echo "$ETH_MAC"; return; fi
+    local serial
+    serial=$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)
+    [ -n "$serial" ] || serial=$(awk '/^Serial/{print $3}' /proc/cpuinfo)
+    [ -n "$serial" ] || return 0
+    echo "02:$(printf '%s' "eth0-$serial" | sha256sum | cut -c1-10 | sed 's/../&:/g; s/:$//')"
+}
+# flash-kernel puts the files of this directory into boot.scr (@@UBOOT_ENV_EXTRA@@). "upstream" is
+# the subdirectory Hardkernel's flash-kernel uses for *-odroid-arm64 kernels (ubootenv_by_kvers).
+ETHADDR_ENV=/etc/flash-kernel/ubootenv.d/upstream/50-dash-ethaddr
+
 # install_kmod_deb NAME BUILD_SCRIPT: installs debs/NAME-$KVER_*_arm64.deb (kernel modules for the
 # vendor kernel, depending on its exact package version) unless that version is installed already.
 # Only warns: the system still boots, and the hotspot may use another card.
@@ -218,22 +237,37 @@ stage_system() {
         grep -q '^REGDOMAIN=' /etc/default/crda || echo "REGDOMAIN=$COUNTRY" >> /etc/default/crda
     fi
 
-    step "eth0: fixed MAC address"
-    # The vendor kernel can't read the Ethernet MAC from Rockchip's vendor storage ("rk_vendor_read
-    # eth mac address failed") and makes up a random one at every boot, which the router answers
-    # with a new DHCP address. Use a locally administered MAC derived from the SoC serial instead:
-    # the same on every boot and after a reinstall, different per board. It is reported to the
-    # kernel as a permanent address, so systemd's MACAddressPolicy=persistent doesn't step in.
-    local serial mac
-    serial=$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)
-    [ -n "$serial" ] || serial=$(awk '/^Serial/{print $3}' /proc/cpuinfo)
-    if [ -n "$serial" ]; then
-        mac=02:$(printf '%s' "eth0-$serial" | sha256sum | cut -c1-10 | sed 's/../&:/g; s/:$//')
-        printf 'network:\n  version: 2\n  ethernets:\n    eth0:\n      macaddress: "%s"\n' "$mac" > /etc/netplan/02-dash-eth0-mac.yaml
-        chmod 600 /etc/netplan/02-dash-eth0-mac.yaml
-        info "eth0 MAC $mac (from serial $serial), takes effect after reboot"
+    step "eth0: fixed MAC address (U-Boot ethaddr)"
+    # Petitboot used to read the board's MAC from the SPI flash and pass it on. With Petitboot
+    # skipped (skip_spiboot=true) nothing does, the driver can't read it itself ("rk_vendor_read eth
+    # mac address failed") and makes up a random one at every boot. As in the Yocto build, the boot
+    # script sets U-Boot's ethaddr (unless the U-Boot environment has one), and U-Boot writes it into
+    # the device tree's Ethernet node (local-mac-address, alias ethernet0 = eth0) before starting
+    # Linux. The driver then owns the address, also across suspend/resume.
+    # Not from userspace: the earlier netplan "macaddress" (networkd changing the MAC after boot) left
+    # eth0 without DHCP after every resume.
+    if [ -e /etc/netplan/02-dash-eth0-mac.yaml ]; then
+        rm -f /etc/netplan/02-dash-eth0-mac.yaml
+        info "removed /etc/netplan/02-dash-eth0-mac.yaml (MAC now set by U-Boot)"
+    fi
+    local mac
+    mac=$(eth_mac)
+    if [ -z "$mac" ]; then
+        rm -f "$ETHADDR_ENV"
+        warn "no ETH_MAC and no SoC serial: eth0 keeps a random MAC (new DHCP address every boot)"
     else
-        warn "no SoC serial found: eth0 keeps a random MAC (new DHCP address every boot)"
+        mkdir -p "$(dirname "$ETHADDR_ENV")"
+        printf '# eth0 MAC (odroidm1_setup_dash, ETH_MAC in setup.conf): U-Boot puts ethaddr into the\n# device tree (local-mac-address) before starting Linux.\nenv exists ethaddr || setenv ethaddr %s\n' "$mac" > "$ETHADDR_ENV"
+        if [ -n "$ETH_MAC" ]; then info "eth0 MAC $mac (ETH_MAC)"; else info "eth0 MAC $mac (from the SoC serial)"; fi
+    fi
+    # Regenerate boot.scr if it doesn't match (flash-kernel also does it on every kernel update).
+    if { [ -n "$mac" ] && ! grep -aq "setenv ethaddr $mac\$" /boot/boot.scr; } ||
+       { [ -z "$mac" ] && grep -aq "setenv ethaddr" /boot/boot.scr; }; then
+        flash-kernel --force "$KVER" || warn "flash-kernel failed"
+        if [ -n "$mac" ]; then
+            grep -aq "setenv ethaddr $mac\$" /boot/boot.scr && info "boot.scr sets ethaddr $mac, takes effect after reboot" \
+                || warn "boot.scr still has no ethaddr line (flash-kernel ignored $ETHADDR_ENV?)"
+        fi
     fi
 
     step "Hostname $HOSTNAME"
@@ -463,7 +497,15 @@ stage_check() {
     echo "Video"
     chk "GStreamer kmssink"                        gst-inspect-1.0 kmssink
     chk "Rockchip MPP decoder"                     gst-inspect-1.0 mppvideodec
-    chk "eth0 MAC fixed (netplan)"                  bash -c "grep -qi \"\$(cat /sys/class/net/eth0/address)\" /etc/netplan/02-dash-eth0-mac.yaml"
+    local mac
+    mac=$(eth_mac)
+    if [ -n "$mac" ]; then
+        chk "boot.scr sets eth0 MAC $mac (U-Boot ethaddr)" grep -aq "setenv ethaddr $mac\$" /boot/boot.scr
+        # addr_assign_type 0: the driver's own address (from the device tree), not set from userspace
+        chk "eth0 has MAC $mac from the device tree"  bash -c "test \"\$(cat /sys/class/net/eth0/address)\" = $mac && test \"\$(cat /sys/class/net/eth0/addr_assign_type)\" = 0"
+    fi
+    chk "no eth0 MAC override in netplan"          test ! -e /etc/netplan/02-dash-eth0-mac.yaml
+    chk "eth0 resume hook installed (restarts eth0 after resume)" test -x /usr/lib/systemd/system-sleep/eth0
     chk "eth0 not managed by NetworkManager"       bash -c "nmcli -t -g GENERAL.STATE device show eth0 | grep -q '^10 '"
     chk "librockchip-mpp1 installed"               bash -c "dpkg-query -W -f='\${Status}' librockchip-mpp1 | grep -q 'install ok installed'"
     chk "/dev/mpp_service accessible to $USER_NAME" bash -c "ls -l /dev/mpp_service | grep -q ' video ' && id -nG $USER_NAME | tr ' ' '\\n' | grep -qx video && stat -c %a /dev/mpp_service | grep -q '^66'"

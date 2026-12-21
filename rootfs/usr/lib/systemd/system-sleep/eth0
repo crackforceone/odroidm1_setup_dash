@@ -1,0 +1,16 @@
+#!/bin/sh
+# systemd-sleep hook: restart eth0 after a resume.
+#
+# The vendor kernel's Ethernet driver (rk_gmac-dwmac) only runs its resume path: the link reports
+# "Up" at once, but eth0 then gets no DHCPv4 answer until the interface is brought down and up again
+# (a full open re-attaches the PHY). Before NetworkManager was kept off eth0 it did that by itself
+# after every resume, which hid the problem. systemd-networkd sees the down/up and starts DHCP anew.
+case "$1" in
+    post)
+        if [ -e /sys/class/net/eth0 ]; then
+            ip link set eth0 down
+            ip link set eth0 up
+            logger -t eth0-resume "eth0 restarted after resume" 2>/dev/null || true
+        fi
+        ;;
+esac
